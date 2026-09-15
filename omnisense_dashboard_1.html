@@ -1,0 +1,793 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>OmniSense | Nature-Inspired IoT Dashboard</title>
+    
+    <!-- Dependencies -->
+    <script src="https://cdn.tailwindcss.com"></script>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+    <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
+    <script src="https://cdn.jsdelivr.net/npm/canvas-confetti@1.6.0/dist/confetti.browser.min.js"></script>
+    <script src="https://unpkg.com/mqtt/dist/mqtt.min.js"></script>
+    <link href="https://fonts.googleapis.com/css2?family=Outfit:wght@300;400;600;800&display=swap" rel="stylesheet">
+
+    <style>
+        :root {
+            /* Dynamic Sensor Colors - Initialized to neutral/nature tones */
+            --theme-temp: #10B981; /* Optimal Green */
+            --theme-hum: #06B6D4;  /* Moderate Cyan */
+            --theme-light: #FBBF24; /* Golden Light */
+            --theme-dist: #10B981; /* Soft Emerald */
+            
+            /* Base Nature Light Theme Colors */
+            --bg-color: #f4f7f6;
+            --text-main: #1e293b;
+            --text-muted: #64748b;
+            --glass-bg: rgba(255, 255, 255, 0.65);
+            --glass-border: rgba(255, 255, 255, 0.4);
+        }
+
+        body {
+            margin: 0;
+            overflow-x: hidden;
+            font-family: 'Outfit', sans-serif;
+            background-color: var(--bg-color);
+            color: var(--text-main);
+            /* Soft radial gradient for a natural, airy feel + subtle noise texture */
+            background-image: 
+                radial-gradient(circle at 10% 20%, rgba(204, 251, 241, 0.7) 0%, transparent 40%),
+                radial-gradient(circle at 90% 80%, rgba(220, 252, 231, 0.7) 0%, transparent 40%),
+                url("data:image/svg+xml,%3Csvg viewBox='0 0 200 200' xmlns='http://www.w3.org/2000/svg'%3E%3Cfilter id='noiseFilter'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.8' numOctaves='3' stitchTiles='stitch'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23noiseFilter)' opacity='0.04'/%3E%3C/svg%3E");
+            background-size: 100% 100%, 100% 100%, 150px 150px;
+            background-attachment: fixed;
+            transition: background-color 1s ease;
+        }
+
+        /* Smooth CSS Variable Transitions */
+        .color-transition {
+            transition: all 0.8s ease-in-out;
+        }
+
+        /* Glassmorphism Utilities */
+        .glass {
+            background: var(--glass-bg);
+            backdrop-filter: blur(16px);
+            -webkit-backdrop-filter: blur(16px);
+            border: 1px solid var(--glass-border);
+            box-shadow: 0 8px 32px 0 rgba(31, 38, 135, 0.05);
+            border-radius: 1.5rem;
+        }
+
+        /* Dynamic Border Colors based on sensor state */
+        .card-temp { border-color: var(--theme-temp); box-shadow: 0 4px 20px -2px var(--theme-temp); }
+        .card-hum { border-color: var(--theme-hum); box-shadow: 0 4px 20px -2px var(--theme-hum); }
+        .card-light { border-color: var(--theme-light); box-shadow: 0 4px 20px -2px var(--theme-light); }
+        .card-dist { border-color: var(--theme-dist); box-shadow: 0 4px 20px -2px var(--theme-dist); }
+
+        /* Animations */
+        @keyframes pulse-warning {
+            0% { transform: scale(1); box-shadow: 0 0 10px #EC4899; }
+            50% { transform: scale(1.02); box-shadow: 0 0 25px #EC4899, inset 0 0 15px rgba(236, 72, 153, 0.2); }
+            100% { transform: scale(1); box-shadow: 0 0 10px #EC4899; }
+        }
+        .warning-pulse {
+            animation: pulse-warning 1s infinite cubic-bezier(0.4, 0, 0.2, 1);
+            border-color: #EC4899 !important;
+            color: #EC4899 !important;
+        }
+
+        @keyframes slide-in {
+            from { transform: translateX(100%); opacity: 0; }
+            to { transform: translateX(0); opacity: 1; }
+        }
+        .toast-enter { animation: slide-in 0.4s cubic-bezier(0.16, 1, 0.3, 1) forwards; }
+
+        /* Particle Background Canvas */
+        #particle-canvas {
+            position: fixed;
+            top: 0;
+            left: 0;
+            width: 100%;
+            height: 100%;
+            z-index: -1;
+            pointer-events: none;
+        }
+
+        /* Toggle Switch Styling */
+        .toggle-checkbox:checked {
+            right: 0;
+            border-color: #10B981;
+        }
+        .toggle-checkbox:checked + .toggle-label {
+            background-color: #10B981;
+        }
+
+        /* Chart constraints */
+        .chart-container {
+            position: relative;
+            height: 200px;
+            width: 100%;
+        }
+    </style>
+</head>
+<body class="min-h-screen p-4 md:p-8">
+
+    <!-- Background Particles -->
+    <canvas id="particle-canvas"></canvas>
+
+    <div class="max-w-7xl mx-auto relative z-10">
+        
+        <!-- Header Section -->
+        <header class="flex flex-col md:flex-row justify-between items-center mb-8 glass p-6 color-transition" id="main-header">
+            <div>
+                <h1 class="text-4xl font-extrabold tracking-tight bg-clip-text text-transparent bg-gradient-to-r from-emerald-500 to-teal-400">
+                    OmniSense
+                </h1>
+                <p class="text-sm text-slate-500 font-medium mt-1">Real-time Environmental Telemetry</p>
+            </div>
+            
+            <!-- Controls -->
+            <div class="flex items-center gap-6 mt-4 md:mt-0">
+                <div class="flex items-center gap-2">
+                    <div class="w-2 h-2 rounded-full bg-emerald-500 animate-pulse shadow-[0_0_8px_#10B981]" id="status-dot"></div>
+                    <span class="text-sm font-semibold text-slate-600" id="status-text">Simulating</span>
+                </div>
+                
+                <div class="relative inline-block w-12 mr-2 align-middle select-none transition duration-200 ease-in">
+                    <input type="checkbox" name="toggle" id="sim-toggle" checked class="toggle-checkbox absolute block w-6 h-6 rounded-full bg-white border-4 appearance-none cursor-pointer z-10 transition-transform duration-300 transform translate-x-6 border-emerald-500"/>
+                    <label for="sim-toggle" class="toggle-label block overflow-hidden h-6 rounded-full bg-emerald-500 cursor-pointer transition-colors duration-300"></label>
+                </div>
+                <span class="text-xs font-bold text-slate-500 uppercase tracking-wider">Live / Sim</span>
+            </div>
+        </header>
+
+        <!-- 3D Visualization Hero -->
+        <div class="w-full h-64 md:h-80 mb-8 glass overflow-hidden relative rounded-[2rem] flex items-center justify-center color-transition card-temp" id="hero-3d-container">
+            <div id="three-canvas-container" class="absolute inset-0 w-full h-full"></div>
+            <!-- Overlay UI for 3D area -->
+            <div class="absolute bottom-4 left-6 pointer-events-none">
+                <span class="text-xs font-bold tracking-widest text-slate-400 uppercase">Core Node Status</span>
+                <div class="text-lg font-semibold text-slate-700" id="node-status-text">Optimal</div>
+            </div>
+        </div>
+
+        <!-- Telemetry Stats Grid -->
+        <div class="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-6 mb-8">
+            
+            <!-- Temperature Card -->
+            <div class="glass p-6 color-transition card-temp" id="card-temp">
+                <div class="flex justify-between items-start">
+                    <div>
+                        <p class="text-sm font-bold text-slate-500 uppercase tracking-wider">Temperature</p>
+                        <h2 class="text-4xl font-extrabold mt-2 color-transition" id="val-temp" style="color: var(--theme-temp)">--°C</h2>
+                    </div>
+                    <div class="p-3 rounded-full bg-slate-50 text-slate-400">
+                        <svg class="w-6 h-6 color-transition" fill="none" stroke="currentColor" viewBox="0 0 24 24" style="color: var(--theme-temp)"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 19v-6a2 2 0 00-2-2H5a2 2 0 00-2 2v6a2 2 0 002 2h2a2 2 0 002-2zm0 0V9a2 2 0 012-2h2a2 2 0 012 2v10m-6 0a2 2 0 002 2h2a2 2 0 002-2m0 0V5a2 2 0 012-2h2a2 2 0 012 2v14a2 2 0 01-2 2h-2a2 2 0 01-2-2z"></path></svg>
+                    </div>
+                </div>
+                <div class="mt-4 h-1 w-full bg-slate-200 rounded-full overflow-hidden">
+                    <div class="h-full bg-blue-500 transition-all duration-1000" id="bar-temp" style="width: 50%; background-color: var(--theme-temp)"></div>
+                </div>
+            </div>
+
+            <!-- Humidity Card -->
+            <div class="glass p-6 color-transition card-hum" id="card-hum">
+                <div class="flex justify-between items-start">
+                    <div>
+                        <p class="text-sm font-bold text-slate-500 uppercase tracking-wider">Humidity</p>
+                        <h2 class="text-4xl font-extrabold mt-2 color-transition" id="val-hum" style="color: var(--theme-hum)">--%</h2>
+                    </div>
+                    <div class="p-3 rounded-full bg-slate-50 text-slate-400">
+                        <svg class="w-6 h-6 color-transition" fill="none" stroke="currentColor" viewBox="0 0 24 24" style="color: var(--theme-hum)"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M3 15a4 4 0 004 4h9a5 5 0 10-.1-9.999 5.002 5.002 0 10-9.78 2.096A4.001 4.001 0 003 15z"></path></svg>
+                    </div>
+                </div>
+                <div class="mt-4 h-1 w-full bg-slate-200 rounded-full overflow-hidden">
+                    <div class="h-full bg-cyan-500 transition-all duration-1000" id="bar-hum" style="width: 50%; background-color: var(--theme-hum)"></div>
+                </div>
+            </div>
+
+            <!-- Light Intensity Card -->
+            <div class="glass p-6 color-transition card-light" id="card-light">
+                <div class="flex justify-between items-start">
+                    <div>
+                        <p class="text-sm font-bold text-slate-500 uppercase tracking-wider">Light</p>
+                        <h2 class="text-4xl font-extrabold mt-2 color-transition" id="val-light" style="color: var(--theme-light)">-- lx</h2>
+                    </div>
+                    <div class="p-3 rounded-full bg-slate-50 text-slate-400">
+                        <svg class="w-6 h-6 color-transition" fill="none" stroke="currentColor" viewBox="0 0 24 24" style="color: var(--theme-light)"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 3v1m0 16v1m9-9h-1M4 12H3m15.364 6.364l-.707-.707M6.343 6.343l-.707-.707m12.728 0l-.707.707M6.343 17.657l-.707.707M16 12a4 4 0 11-8 0 4 4 0 018 0z"></path></svg>
+                    </div>
+                </div>
+                <div class="mt-4 h-1 w-full bg-slate-200 rounded-full overflow-hidden">
+                    <div class="h-full bg-yellow-400 transition-all duration-1000" id="bar-light" style="width: 50%; background-color: var(--theme-light)"></div>
+                </div>
+            </div>
+
+            <!-- Distance Card -->
+            <div class="glass p-6 color-transition card-dist" id="card-dist">
+                <div class="flex justify-between items-start">
+                    <div>
+                        <p class="text-sm font-bold text-slate-500 uppercase tracking-wider">Proximity</p>
+                        <h2 class="text-4xl font-extrabold mt-2 color-transition" id="val-dist" style="color: var(--theme-dist)">-- cm</h2>
+                    </div>
+                    <div class="p-3 rounded-full bg-slate-50 text-slate-400">
+                        <svg class="w-6 h-6 color-transition" fill="none" stroke="currentColor" viewBox="0 0 24 24" style="color: var(--theme-dist)"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M13 10V3L4 14h7v7l9-11h-7z"></path></svg>
+                    </div>
+                </div>
+                <div class="mt-4 h-1 w-full bg-slate-200 rounded-full overflow-hidden">
+                    <div class="h-full bg-emerald-500 transition-all duration-1000" id="bar-dist" style="width: 50%; background-color: var(--theme-dist)"></div>
+                </div>
+            </div>
+        </div>
+
+        <!-- Real-Time Charts Grid -->
+        <div class="grid grid-cols-1 md:grid-cols-2 gap-6">
+            <div class="glass p-4">
+                <h3 class="text-sm font-bold text-slate-500 uppercase tracking-wider mb-2 ml-2">Temperature Trend</h3>
+                <div class="chart-container"><canvas id="chart-temp"></canvas></div>
+            </div>
+            <div class="glass p-4">
+                <h3 class="text-sm font-bold text-slate-500 uppercase tracking-wider mb-2 ml-2">Humidity Trend</h3>
+                <div class="chart-container"><canvas id="chart-hum"></canvas></div>
+            </div>
+            <div class="glass p-4">
+                <h3 class="text-sm font-bold text-slate-500 uppercase tracking-wider mb-2 ml-2">Light Level Trend</h3>
+                <div class="chart-container"><canvas id="chart-light"></canvas></div>
+            </div>
+            <div class="glass p-4">
+                <h3 class="text-sm font-bold text-slate-500 uppercase tracking-wider mb-2 ml-2">Proximity Trend</h3>
+                <div class="chart-container"><canvas id="chart-dist"></canvas></div>
+            </div>
+        </div>
+    </div>
+
+    <!-- Alert Toast Container -->
+    <div id="toast-container" class="fixed bottom-6 right-6 z-50 flex flex-col gap-3"></div>
+
+    <script>
+        // Configuration & State
+        const MAX_DATA_POINTS = 30;
+        const UPDATE_INTERVAL_MS = 1500;
+        let isSimulating = true;
+        let simulationInterval;
+        let globalTime = 0;
+
+        // --- MQTT (LIVE DATA) CONFIG ---
+        // Mosquitto needs a WebSocket listener for the browser to connect at all
+        // (raw MQTT over TCP/1883 is not reachable from browser JS). Add to
+        // mosquitto.conf:
+        //     listener 9001
+        //     protocol websockets
+        // then restart Mosquitto and open TCP 9001 in the Windows Firewall,
+        // same as you did for 1883.
+        const MQTT_WS_HOST = "10.159.66.232";   // use your PC's LAN IP if opening this file from another device
+        const MQTT_WS_PORT = 9001;
+        const MQTT_TOPIC = "esp32/GROUP_27/data";
+        let mqttClient = null;
+        // --------------------------------
+
+        // Sensor State
+        let sensorData = {
+            temp: 25.0,
+            hum: 45.0,
+            light: 1000,
+            dist: 60.0
+        };
+
+        // DOM Elements
+        const root = document.documentElement;
+        const els = {
+            temp: { val: document.getElementById('val-temp'), bar: document.getElementById('bar-temp'), card: document.getElementById('card-temp') },
+            hum: { val: document.getElementById('val-hum'), bar: document.getElementById('bar-hum') },
+            light: { val: document.getElementById('val-light'), bar: document.getElementById('bar-light') },
+            dist: { val: document.getElementById('val-dist'), bar: document.getElementById('bar-dist'), card: document.getElementById('card-dist') },
+            nodeStatus: document.getElementById('node-status-text')
+        };
+
+        // Color threshold logic (more organic, earthy tones)
+        const getThresholdColor = (type, value) => {
+            switch(type) {
+                case 'temp': return value < 20 ? '#0284C7' : (value <= 30 ? '#059669' : '#DC2626'); // Frost Blue, Leaf Green, Fire Red
+                case 'hum': return value < 30 ? '#D97706' : (value <= 60 ? '#0891B2' : '#4F46E5'); // Dry Amber, Clear Cyan, Deep Indigo
+                case 'light': return value < 500 ? '#475569' : (value > 2000 ? '#D97706' : '#F59E0B'); // Slate, Sunset, Warm Sun
+                case 'dist': return value < 15 ? '#BE185D' : '#059669'; // Rose/Magenta alert, Leaf Green safe
+                default: return '#059669';
+            }
+        };
+
+        // Alert Toast System
+        function showToast(message, isCritical = false) {
+            const container = document.getElementById('toast-container');
+            const toast = document.createElement('div');
+            
+            let bgClass = isCritical ? 'bg-red-500/80 border-red-400' : 'bg-emerald-500/80 border-emerald-400';
+            
+            toast.className = `glass ${bgClass} border text-white px-6 py-4 rounded-2xl shadow-xl flex items-center gap-3 toast-enter backdrop-blur-md`;
+            toast.innerHTML = `
+                <svg class="w-6 h-6 animate-pulse" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 9v2m0 4h.01m-6.938 4h13.856c1.54 0 2.502-1.667 1.732-3L13.732 4c-.77-1.333-2.694-1.333-3.464 0L3.34 16c-.77 1.333.192 3 1.732 3z"></path></svg>
+                <span class="font-semibold text-sm">${message}</span>
+            `;
+            
+            container.appendChild(toast);
+            setTimeout(() => {
+                toast.style.opacity = '0';
+                toast.style.transform = 'translateX(100%)';
+                toast.style.transition = 'all 0.4s ease';
+                setTimeout(() => toast.remove(), 400);
+            }, 4000);
+        }
+
+        // Canvas Particle Background (Reactive to Light and Humidity)
+        const pCanvas = document.getElementById('particle-canvas');
+        const pCtx = pCanvas.getContext('2d');
+        let particles = [];
+        let pWidth, pHeight;
+
+        function initParticles() {
+            pWidth = pCanvas.width = window.innerWidth;
+            pHeight = pCanvas.height = window.innerHeight;
+            particles = [];
+            for(let i=0; i<60; i++) {
+                particles.push({
+                    x: Math.random() * pWidth,
+                    y: Math.random() * pHeight,
+                    r: Math.random() * 2 + 1,
+                    dx: (Math.random() - 0.5) * 0.4,
+                    dy: -Math.random() * 0.3 - 0.1,
+                    baseAlpha: Math.random() * 0.5 + 0.1
+                });
+            }
+        }
+
+        function animateParticles() {
+            requestAnimationFrame(animateParticles);
+            pCtx.clearRect(0, 0, pWidth, pHeight);
+            
+            // Speed and brightness react to light sensor
+            const lightFactor = Math.max(0.1, sensorData.light / 2000);
+            const isRaining = sensorData.hum > 60; // Turn into rain if highly humid
+            
+            pCtx.fillStyle = isRaining ? `rgba(148, 163, 184, 0.4)` : `rgba(253, 224, 71, ${0.4 * lightFactor})`;
+            pCtx.strokeStyle = `rgba(148, 163, 184, 0.5)`;
+            pCtx.lineWidth = 1.5;
+
+            particles.forEach(p => {
+                if (isRaining) {
+                    // Rain drops behavior
+                    p.x += (Math.random() - 0.5) * 0.1;
+                    p.y += (p.r * 3) * (1 + (sensorData.hum - 60) / 40); // Fall faster with more humidity
+                    
+                    pCtx.beginPath();
+                    pCtx.moveTo(p.x, p.y);
+                    pCtx.lineTo(p.x - 1, p.y + p.r * 4);
+                    pCtx.stroke();
+                } else {
+                    // Floating pollen/dust behavior
+                    p.x += p.dx * (1 + lightFactor);
+                    p.y += p.dy * (1 + lightFactor * 1.5);
+                    
+                    pCtx.beginPath();
+                    pCtx.arc(p.x, p.y, p.r, 0, Math.PI * 2);
+                    pCtx.fill();
+                }
+
+                // Screen wrapping
+                if(p.y > pHeight && isRaining) { p.y = -10; p.x = Math.random() * pWidth; }
+                else if(p.y < 0 && !isRaining) { p.y = pHeight; p.x = Math.random() * pWidth; }
+                
+                if(p.x < 0) p.x = pWidth;
+                if(p.x > pWidth) p.x = 0;
+            });
+        }
+        
+        window.addEventListener('resize', initParticles);
+        initParticles();
+        animateParticles();
+
+        // Three.js Scene Setup (Realistic Floating Terrain Island)
+        const container3D = document.getElementById('three-canvas-container');
+        const scene = new THREE.Scene();
+        
+        // Transparent background
+        const camera = new THREE.PerspectiveCamera(45, container3D.clientWidth / container3D.clientHeight, 0.1, 100);
+        camera.position.z = 7;
+        camera.position.y = 1.5;
+
+        const renderer = new THREE.WebGLRenderer({ alpha: true, antialias: true });
+        renderer.setSize(container3D.clientWidth, container3D.clientHeight);
+        container3D.appendChild(renderer.domElement);
+
+        // Group to hold our meshes
+        const coreGroup = new THREE.Group();
+        scene.add(coreGroup);
+
+        // Floating Terrain Island
+        const geometry = new THREE.PlaneGeometry(4.5, 4.5, 24, 24);
+        geometry.rotateX(-Math.PI / 2);
+        
+        const pos = geometry.attributes.position;
+        const originalY = [];
+        for (let i = 0; i < pos.count; i++) {
+            const vx = pos.getX(i);
+            const vz = pos.getZ(i);
+            const dist = Math.sqrt(vx*vx + vz*vz);
+            let vy = (Math.random() * 0.3 - 0.15); // base organic roughness
+            
+            if (dist > 1.6) {
+                vy -= (dist - 1.6) * 1.8; // slope down aggressively at edges
+            } else {
+                vy += (1.6 - dist) * 0.3; // slightly raise the center
+            }
+            pos.setY(i, vy);
+            originalY.push(vy);
+        }
+        geometry.computeVertexNormals();
+
+        const terrainMaterial = new THREE.MeshPhongMaterial({
+            color: 0x059669, // Forest green initially
+            flatShading: true,
+            shininess: 0,
+            side: THREE.DoubleSide
+        });
+        const terrainMesh = new THREE.Mesh(geometry, terrainMaterial);
+        coreGroup.add(terrainMesh);
+
+        // Add a subtle translucent water layer intersecting the terrain
+        const waterGeo = new THREE.PlaneGeometry(4.2, 4.2);
+        waterGeo.rotateX(-Math.PI / 2);
+        const waterMat = new THREE.MeshPhongMaterial({
+            color: 0x0EA5E9,
+            transparent: true,
+            opacity: 0.5,
+            shininess: 90
+        });
+        const waterMesh = new THREE.Mesh(waterGeo, waterMat);
+        waterMesh.position.y = -0.4;
+        coreGroup.add(waterMesh);
+
+        // Lighting
+        const ambientLight = new THREE.AmbientLight(0xffffff, 0.7);
+        scene.add(ambientLight);
+        
+        const pointLight = new THREE.PointLight(0x10B981, 1.2, 10);
+        pointLight.position.set(2, 4, 3);
+        scene.add(pointLight);
+
+        // Mouse Parallax Interaction
+        let mouseX = 0;
+        let mouseY = 0;
+        container3D.addEventListener('mousemove', (e) => {
+            const rect = container3D.getBoundingClientRect();
+            mouseX = ((e.clientX - rect.left) / rect.width) * 2 - 1;
+            mouseY = -((e.clientY - rect.top) / rect.height) * 2 + 1;
+        });
+        container3D.addEventListener('mouseleave', () => { mouseX = 0; mouseY = 0; });
+
+        // Animation Loop Variables
+        let targetScale = 1;
+        let currentScale = 1;
+
+        function animate3D() {
+            requestAnimationFrame(animate3D);
+            const time = Date.now() * 0.001;
+
+            // Animate Terrain vertices (Simulate wind through grass / organic breathing)
+            const positions = terrainMesh.geometry.attributes.position;
+            const windSpeed = Math.max(0.5, sensorData.temp / 10);
+            for (let i = 0; i < positions.count; i++) {
+                const vx = positions.getX(i);
+                const vz = positions.getZ(i);
+                const wave = Math.sin(time * windSpeed + vx * 2) * 0.04 + Math.cos(time * windSpeed * 0.8 + vz * 2) * 0.04;
+                positions.setY(i, originalY[i] + wave);
+            }
+            terrainMesh.geometry.computeVertexNormals();
+            positions.needsUpdate = true;
+
+            // Dynamic Terrain Color based on Humidity
+            const targetColor = new THREE.Color();
+            if (sensorData.hum < 30) targetColor.setHex(0xD97706); // Dry Amber/Brown
+            else if (sensorData.hum > 65) targetColor.setHex(0x064E3B); // Deep Wet Jungle Green
+            else targetColor.setHex(0x059669); // Optimal Leaf Green
+            terrainMaterial.color.lerp(targetColor, 0.03);
+
+            // Reactive Rotation based on Temperature (normalized)
+            const rotSpeed = 0.0015 + Math.max(0, (sensorData.temp - 20) * 0.0005);
+            coreGroup.rotation.y += rotSpeed;
+            
+            // Gentle hovering
+            coreGroup.position.y = Math.sin(time * 1.5) * 0.1;
+
+            // Reactive Pulsing/Scale based on Distance
+            targetScale = sensorData.dist < 15 ? 1.15 + Math.sin(Date.now() * 0.008) * 0.05 : 1.0;
+            currentScale += (targetScale - currentScale) * 0.1;
+            coreGroup.scale.set(currentScale, currentScale, currentScale);
+
+            // Parallax effect
+            camera.position.x += (mouseX * 0.8 - camera.position.x) * 0.05;
+            camera.position.y += (mouseY * 0.8 + 1.5 - camera.position.y) * 0.05;
+            camera.lookAt(scene.position);
+
+            renderer.render(scene, camera);
+        }
+        
+        window.addEventListener('resize', () => {
+            if(!container3D) return;
+            camera.aspect = container3D.clientWidth / container3D.clientHeight;
+            camera.updateProjectionMatrix();
+            renderer.setSize(container3D.clientWidth, container3D.clientHeight);
+        });
+        animate3D();
+
+        // Chart.js Configuration
+        Chart.defaults.color = '#94a3b8';
+        Chart.defaults.font.family = "'Outfit', sans-serif";
+
+        const createChartConfig = (label, color) => ({
+            type: 'line',
+            data: {
+                labels: Array(MAX_DATA_POINTS).fill(''),
+                datasets: [{
+                    label: label,
+                    data: Array(MAX_DATA_POINTS).fill(null),
+                    borderColor: color,
+                    backgroundColor: `${color}33`, // 20% opacity hex
+                    borderWidth: 2,
+                    pointRadius: 0,
+                    tension: 0.4,
+                    fill: true
+                }]
+            },
+            options: {
+                responsive: true,
+                maintainAspectRatio: false,
+                animation: { duration: 0 }, // Disable chart.js animation for performance in real-time
+                scales: {
+                    x: { display: false },
+                    y: { 
+                        beginAtZero: false,
+                        grid: { color: 'rgba(0,0,0,0.05)' },
+                        border: { display: false }
+                    }
+                },
+                plugins: { legend: { display: false }, tooltip: { enabled: false } },
+                interaction: { mode: 'index', intersect: false }
+            }
+        });
+
+        const charts = {
+            temp: new Chart(document.getElementById('chart-temp').getContext('2d'), createChartConfig('Temperature', '#10B981')),
+            hum: new Chart(document.getElementById('chart-hum').getContext('2d'), createChartConfig('Humidity', '#06B6D4')),
+            light: new Chart(document.getElementById('chart-light').getContext('2d'), createChartConfig('Light', '#FBBF24')),
+            dist: new Chart(document.getElementById('chart-dist').getContext('2d'), createChartConfig('Proximity', '#10B981'))
+        };
+
+        function updateChart(chart, newValue, colorCode) {
+            const dataArr = chart.data.datasets[0].data;
+            dataArr.push(newValue);
+            if (dataArr.length > MAX_DATA_POINTS) dataArr.shift();
+            
+            // Dynamic color update for charts
+            chart.data.datasets[0].borderColor = colorCode;
+            chart.data.datasets[0].backgroundColor = `${colorCode}33`; // Hex + opacity
+            
+            chart.update();
+        }
+
+        // --- MQTT LIVE DATA CONNECTION ---
+        function connectMQTT() {
+            if (mqttClient) return; // already connected
+
+            statusText.innerText = "Connecting...";
+            mqttClient = mqtt.connect(`ws://${MQTT_WS_HOST}:${MQTT_WS_PORT}`);
+
+            mqttClient.on('connect', () => {
+                statusText.innerText = "Live";
+                statusDot.classList.remove('bg-red-500', 'shadow-[0_0_8px_#EF4444]');
+                statusDot.classList.add('bg-emerald-500', 'animate-pulse', 'shadow-[0_0_8px_#10B981]');
+                mqttClient.subscribe(MQTT_TOPIC);
+            });
+
+            mqttClient.on('message', (topic, payload) => {
+                try {
+                    const raw = JSON.parse(payload.toString());
+                    // Map your ESP32 JSON keys -> the internal keys this dashboard expects
+                    processIncomingData({
+                        temp: raw.temperature,
+                        hum: raw.humidity,
+                        light: raw.light,
+                        dist: raw.distance,
+                    });
+                } catch (e) {
+                    console.error("Invalid JSON on", topic, payload.toString());
+                }
+            });
+
+            mqttClient.on('error', (err) => {
+                console.error("MQTT error:", err);
+                statusText.innerText = "Connection Error";
+                statusDot.classList.remove('bg-emerald-500', 'animate-pulse', 'shadow-[0_0_8px_#10B981]');
+                statusDot.classList.add('bg-red-500', 'shadow-[0_0_8px_#EF4444]');
+            });
+
+            mqttClient.on('close', () => {
+                if (!isSimulating) {
+                    statusText.innerText = "Disconnected";
+                }
+            });
+        }
+
+        function disconnectMQTT() {
+            if (mqttClient) {
+                mqttClient.end(true);
+                mqttClient = null;
+            }
+        }
+        // ----------------------------------
+
+        // Data Simulation Engine (Perlin-like drift)
+        function generateMockData() {
+            globalTime += 0.1;
+            
+            // Base values + sine wave oscillation + random noise
+            sensorData.temp = 25 + Math.sin(globalTime * 0.5) * 6 + (Math.random() * 2 - 1);
+            sensorData.hum = 50 + Math.cos(globalTime * 0.3) * 20 + (Math.random() * 4 - 2);
+            // Light occasionally drops or spikes
+            let targetLight = 1000 + Math.sin(globalTime * 0.1) * 800;
+            if (Math.random() > 0.95) targetLight = Math.random() * 300; // Sudden shadow
+            sensorData.light += (targetLight - sensorData.light) * 0.2 + (Math.random() * 50 - 25);
+            
+            // Distance usually high, occasionally drops low
+            let targetDist = 60 + Math.sin(globalTime * 0.8) * 10;
+            if (Math.random() > 0.9) targetDist = Math.random() * 20 + 5; // Object approaches
+            sensorData.dist += (targetDist - sensorData.dist) * 0.3 + (Math.random() * 2 - 1);
+
+            // Clamp values
+            sensorData.temp = Math.max(-10, Math.min(50, sensorData.temp));
+            sensorData.hum = Math.max(0, Math.min(100, sensorData.hum));
+            sensorData.light = Math.max(0, Math.min(4000, sensorData.light));
+            sensorData.dist = Math.max(2, Math.min(200, sensorData.dist));
+
+            processIncomingData(sensorData);
+        }
+
+        // --- ENTRY POINT FOR REAL API INTEGRATION ---
+        // To connect to a real device:
+        // 1. Set isSimulating = false
+        // 2. Fetch data via WebSocket or setInterval(fetch('/api/data'), 2000)
+        // 3. Call processIncomingData(parsedJson)
+        // ---------------------------------------------
+
+        let alertsShown = { temp: false, dist: false };
+        let easterEggTriggered = false;
+
+        function processIncomingData(data) {
+            // 1. Calculate new theme colors based on thresholds
+            const cTemp = getThresholdColor('temp', data.temp);
+            const cHum = getThresholdColor('hum', data.hum);
+            const cLight = getThresholdColor('light', data.light);
+            const cDist = getThresholdColor('dist', data.dist);
+
+            // Update CSS Variables smoothly
+            root.style.setProperty('--theme-temp', cTemp);
+            root.style.setProperty('--theme-hum', cHum);
+            root.style.setProperty('--theme-light', cLight);
+            root.style.setProperty('--theme-dist', cDist);
+
+            // 2. Update DOM Text Values
+            els.temp.val.innerText = `${data.temp.toFixed(1)}°C`;
+            els.hum.val.innerText = `${data.hum.toFixed(0)}%`;
+            els.light.val.innerText = `${Math.round(data.light)} lx`;
+            els.dist.val.innerText = `${data.dist.toFixed(1)} cm`;
+
+            // Update mini progress bars based on typical ranges
+            els.temp.bar.style.width = `${Math.min(100, Math.max(0, (data.temp + 10) / 60 * 100))}%`;
+            els.hum.bar.style.width = `${data.hum}%`;
+            els.light.bar.style.width = `${Math.min(100, data.light / 3000 * 100)}%`;
+            els.dist.bar.style.width = `${Math.min(100, data.dist / 100 * 100)}%`;
+
+            // 3. Update Charts
+            updateChart(charts.temp, data.temp, cTemp);
+            updateChart(charts.hum, data.hum, cHum);
+            updateChart(charts.light, data.light, cLight);
+            updateChart(charts.dist, data.dist, cDist);
+
+            // 4. Update 3D Object state
+            // Determine highest alert priority for 3D color (Red > Pink > Green)
+            let nodeColor = 0x10B981; // default green
+            let statusText = "Optimal";
+            let headerTheme = cTemp; // Default header outline syncs with temp
+
+            if (data.temp > 32) { nodeColor = 0xEF4444; statusText = "Thermal Warning"; }
+            else if (data.dist < 15) { nodeColor = 0xEC4899; statusText = "Proximity Alert"; }
+            else if (data.temp < 20) { nodeColor = 0x3B82F6; statusText = "Sub-Optimal Temp"; }
+
+            pointLight.color.setHex(nodeColor);
+            els.nodeStatus.innerText = statusText;
+            els.nodeStatus.style.color = '#' + nodeColor.toString(16).padStart(6, '0');
+            document.getElementById('hero-3d-container').style.borderColor = '#' + nodeColor.toString(16).padStart(6, '0');
+
+            // 5. Alert Logic
+            if (data.temp > 32 && !alertsShown.temp) {
+                showToast("Warning: High Temperature Detected (>32°C)", true);
+                alertsShown.temp = true;
+                els.temp.card.classList.add('warning-pulse');
+            } else if (data.temp <= 32) {
+                alertsShown.temp = false;
+                els.temp.card.classList.remove('warning-pulse');
+            }
+
+            if (data.dist < 15 && !alertsShown.dist) {
+                showToast("Alert: Object encroaching sensor perimeter (<15cm)", true);
+                alertsShown.dist = true;
+                els.dist.card.classList.add('warning-pulse');
+            } else if (data.dist >= 15) {
+                alertsShown.dist = false;
+                els.dist.card.classList.remove('warning-pulse');
+            }
+
+            // 6. Easter Egg (All metrics optimal)
+            const isOptimal = (data.temp >= 20 && data.temp <= 25) && 
+                              (data.hum >= 40 && data.hum <= 50) && 
+                              (data.light > 800) && 
+                              (data.dist > 40);
+
+            if (isOptimal && !easterEggTriggered) {
+                easterEggTriggered = true;
+                showToast("Perfect conditions achieved! 🌿");
+                confetti({
+                    particleCount: 100,
+                    spread: 70,
+                    origin: { y: 0.6 },
+                    colors: ['#10B981', '#34D399', '#A7F3D0'] // Nature greens
+                });
+            } else if (!isOptimal) {
+                easterEggTriggered = false; // Reset when leaves optimal state
+            }
+        }
+
+        // Control Logic
+        const toggleSwitch = document.getElementById('sim-toggle');
+        const statusText = document.getElementById('status-text');
+        const statusDot = document.getElementById('status-dot');
+
+        toggleSwitch.addEventListener('change', (e) => {
+            isSimulating = e.target.checked;
+            if (isSimulating) {
+                disconnectMQTT();
+                statusText.innerText = "Simulating";
+                statusDot.classList.add('bg-emerald-500', 'animate-pulse', 'shadow-[0_0_8px_#10B981]');
+                statusDot.classList.remove('bg-red-500', 'shadow-[0_0_8px_#EF4444]');
+                simulationInterval = setInterval(generateMockData, UPDATE_INTERVAL_MS);
+            } else {
+                clearInterval(simulationInterval);
+                statusText.innerText = "Connecting...";
+                statusDot.classList.remove('bg-emerald-500', 'animate-pulse', 'shadow-[0_0_8px_#10B981]');
+                statusDot.classList.add('bg-red-500', 'shadow-[0_0_8px_#EF4444]');
+                connectMQTT();
+            }
+        });
+
+        // Initialize Application
+        window.onload = () => {
+            // Prefill charts with base data to avoid empty start
+            for(let i=0; i<MAX_DATA_POINTS; i++) {
+                sensorData.temp = 25 + (Math.random()*2-1);
+                sensorData.hum = 45 + (Math.random()*2-1);
+                sensorData.light = 1000;
+                sensorData.dist = 60;
+                
+                updateChart(charts.temp, sensorData.temp, '#10B981');
+                updateChart(charts.hum, sensorData.hum, '#06B6D4');
+                updateChart(charts.light, sensorData.light, '#FBBF24');
+                updateChart(charts.dist, sensorData.dist, '#10B981');
+            }
+            
+            // Start main loop
+            simulationInterval = setInterval(generateMockData, UPDATE_INTERVAL_MS);
+            generateMockData(); // immediate first frame
+        };
+
+    </script>
+</body>
+</html>
