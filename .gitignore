@@ -1,0 +1,22 @@
+# Python
+__pycache__/
+*.pyc
+venv/
+.venv/
+
+# Editors
+.vscode/
+.idea/
+
+# Arduino build artifacts
+build/
+*.hex
+
+# OS junk
+.DS_Store
+Thumbs.db
+
+# IMPORTANT: never commit real Wi-Fi credentials or broker secrets.
+# If any of your Arduino sketches have plaintext ssid/password constants,
+# either move them to a separate untracked config header, or scrub them
+# before committing (e.g. replace with "YOUR_WIFI_SSID" placeholders).
